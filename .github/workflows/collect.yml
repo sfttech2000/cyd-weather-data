@@ -1,0 +1,41 @@
+name: collect
+# once an hour: gather the data (collect.py) and publish it on GitHub Pages (no commits: the history stays small)
+on:
+  schedule:
+    - cron: "12 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write   # (the monthly keep-alive commit below)
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python collect.py out
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+      - uses: actions/deploy-pages@v4
+      # GitHub stops a schedule after 60 days without a commit: one small commit a month keeps it going
+      - name: keep alive
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 30 * 86400 )) ]; then
+            git config user.name sfttech2000
+            git config user.email sfttech2000@users.noreply.github.com
+            date -u +%FT%TZ > keepalive.txt
+            git add keepalive.txt
+            git commit -m "keep the hourly schedule alive"
+            git push
+          fi

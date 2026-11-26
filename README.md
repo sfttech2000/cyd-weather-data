@@ -1,0 +1,20 @@
+# cyd-weather-data
+
+Hourly data files for the CYD Weather boards (ESP32 "Cheap Yellow Display"), cut down to Thailand and the
+countries around it, so each small board downloads a few KB over plain http instead of large files over HTTPS.
+
+- `collect.py` (standard library only) gathers the files; `.github/workflows/collect.yml` runs it every hour and
+  publishes them on GitHub Pages: https://sfttech2000.github.io/cyd-weather-data/meta.json
+- `worker/` is a Cloudflare Worker that serves them over http: `http://sft-data.sft-unlock.workers.dev/d/<file>`
+  (older than 6 hours = 503, and the board asks the original source itself).
+
+| file | source | licence / credit |
+|---|---|---|
+| `quakes.json` | USGS earthquakes, M4.5+, 7 days | public domain |
+| `fires.csv` | NASA FIRMS MODIS, 24 h | credit "NASA FIRMS" |
+| `storms.json`, `track_<id>.json` | GDACS tropical cyclones now (tracks: the lines only) | credit "GDACS" |
+| `tmd_r1..7.xml`, `tmd_rain.txt` | Thai Meteorological Department RSS (region forecasts, rain so far today per station) | TMD |
+
+`tmd_stations.csv`: TMD station numbers and places (NOAA isd-history).
+
+by tee & claude

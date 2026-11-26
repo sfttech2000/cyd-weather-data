@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""cyd-weather-data: the slow-changing data for the CYD Weather boards, gathered once an hour.
+
+Each board used to fetch these itself over HTTPS (big files, a lot of memory on a small ESP32). Here they are
+fetched once, cut down to Thailand and the countries around it (3-24 N, 86-114 E, the board's wide map) and
+published on GitHub Pages; a Cloudflare Worker (worker/) hands them to the boards over plain http.
+
+The files keep the shapes the board already reads (GeoJSON-like lists, the FIRMS CSV, the TMD RSS). A source that
+fails leaves its file out: the board then falls back to the source itself.
+
+Sources (please keep the credits on the boards' screens):
+  USGS earthquakes (public domain), NASA FIRMS MODIS (credit "NASA FIRMS"), GDACS tropical cyclones (credit
+  "GDACS"), Thai Meteorological Department RSS (tmd.go.th).
+Standard library only. usage: python collect.py OUTDIR [LIVE_URL]
+"""
+import csv
+import datetime as dt
+import io
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
+LIVE = sys.argv[2] if len(sys.argv) > 2 else "https://sfttech2000.github.io/cyd-weather-data/"
+UA = {"User-Agent": "cyd-weather-data/1.0 (+https://github.com/sfttech2000/cyd-weather-data)"}
+LAT0, LAT1, LON0, LON1 = 2.0, 25.0, 85.0, 115.0  # (the board's wide map is 3.2-23.6 N, 85.8-113.9 E)
+now = dt.datetime.now(dt.timezone.utc)
+report = {}
+
+
+def get(url, timeout=60, tries=3):
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                return e.code, b""
+            err = e
+        except Exception as e:  # (timeouts, resets)
+            err = e
+        time.sleep(3 + 5 * i)
+    raise err
+
+
+def put(name, data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    with open(os.path.join(OUT, name), "wb") as f:
+        f.write(data)
+    report[name] = len(data)
+
+
+def compact(o):
+    return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
+
+
+def quakes():
+    start = (now - dt.timedelta(days=7)).strftime("%Y-%m-%d")
+    code, body = get("https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minlatitude=-2&maxlatitude=28"
+                     "&minlongitude=90&maxlongitude=112&minmagnitude=4.5&orderby=time&limit=40&starttime=" + start)
+    if code != 200:
+        raise RuntimeError(f"USGS http {code}")
+    out = []
+    for f in json.loads(body)["features"]:
+        p = f["properties"]
+        out.append({"properties": {"mag": p.get("mag"), "place": p.get("place"), "time": p.get("time")},
+                    "geometry": {"coordinates": f["geometry"]["coordinates"]}})
+    put("quakes.json", compact({"features": out}))
+
+
+def fires():
+    code, body = get("https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/"
+                     "MODIS_C6_1_SouthEast_Asia_24h.csv", timeout=120)
+    if code != 200:
+        raise RuntimeError(f"FIRMS http {code}")
+    lines = body.decode("utf-8", "replace").splitlines()
+    keep = [lines[0]]
+    for row in lines[1:]:
+        f = row.split(",")
+        try:
+            la, lo = float(f[0]), float(f[1])
+        except (ValueError, IndexError):
+            continue
+        if LAT0 <= la <= LAT1 and LON0 <= lo <= LON1:
+            keep.append(row)
+    put("fires.csv", "\n".join(keep) + "\n")
+
+
+def storms():
+    d0 = (now - dt.timedelta(days=14)).strftime("%Y-%m-%d")
+    d1 = (now + dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    code, body = get("https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=TC"
+                     f"&alertlevel=green;orange;red&fromdate={d0}&todate={d1}")
+    if code == 204 or (code == 200 and not body.strip()):
+        put("storms.json", '{"features":[]}')
+        return
+    if code != 200:
+        raise RuntimeError(f"GDACS http {code}")
+    out = []
+    for f in json.loads(body).get("features", []):
+        p = f["properties"]
+        cur = p.get("iscurrent")
+        if not (cur is True or str(cur).lower() == "true"):
+            continue
+        out.append({"properties": {"eventname": p.get("eventname"), "eventid": p.get("eventid"),
+                                   "episodeid": p.get("episodeid"), "alertlevel": p.get("alertlevel"),
+                                   "iscurrent": "true",
+                                   "severitydata": {"severity": (p.get("severitydata") or {}).get("severity")}},
+                    "geometry": {"coordinates": f["geometry"]["coordinates"]}})
+    put("storms.json", compact({"features": out}))
+    for s in out:  # each storm's track: only the lines of the GDACS shapes (150-200 KB there, a few KB here)
+        p = s["properties"]
+        try:
+            code, body = get("https://www.gdacs.org/gdacsapi/api/polygons/getgeometry?eventtype=TC"
+                             f"&eventid={p['eventid']}&episodeid={p['episodeid']}", timeout=90)
+            if code != 200:
+                continue
+            lines = [{"geometry": {"type": "LineString", "coordinates": g["geometry"]["coordinates"]}}
+                     for g in json.loads(body).get("features", [])
+                     if (g.get("geometry") or {}).get("type") == "LineString"]
+            if lines:
+                put(f"track_{p['eventid']}.json", compact({"features": lines}))
+        except Exception as e:
+            print("track", p["eventid"], e)
+
+
+def tmd_regions():
+    got = 0
+    for r in range(1, 8):
+        code, body = get(f"https://www.tmd.go.th/api/xml/region-daily-forecast?regionid={r}")
+        if code == 200 and len(body) > 100:
+            put(f"tmd_r{r}.xml", body)
+            got += 1
+    if not got:
+        raise RuntimeError("TMD: no region")
+
+
+RAIN = "ฝนสะสม"
+
+
+def tmd_rain():
+    """Rain so far today at every TMD station: one line "48550 12.3". The stations report every 3 hours, so they are
+    asked only on the hours after a report (Thai 02, 05, .., 23 + ~1 h) and otherwise the live file is kept."""
+    old = {}
+    try:
+        code, body = get(LIVE + "tmd_rain.txt", tries=1)
+        if code == 200:
+            for ln in body.decode().splitlines()[1:]:
+                k, v = ln.split()
+                old[k] = v
+    except Exception:
+        pass
+    thai_h = (now.hour + 7) % 24
+    if old and thai_h % 3 != 0 and "--all" not in sys.argv:
+        put("tmd_rain.txt", "\n".join([f"# {now:%Y-%m-%dT%H:%MZ} (kept)"] + [f"{k} {v}" for k, v in old.items()]) + "\n")
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    rows = [ln.split(",")[0] for ln in open(os.path.join(here, "tmd_stations.csv"), encoding="utf-8") if ln[:1].isdigit()]
+    vals, bad = {}, 0
+    for st in rows:
+        try:
+            code, body = get(f"https://www.tmd.go.th/api/xml/weather-report?stationnumber={st}", timeout=30, tries=2)
+        except Exception:
+            code, body = 0, b""
+        t = body.decode("utf-8", "replace")
+        i = t.find(RAIN)
+        m = re.search(r"\d+(\.\d+)?", t[i:i + 200]) if i >= 0 else None
+        if code == 200 and m:
+            vals[st] = m.group(0)
+        elif st in old:
+            vals[st] = old[st]
+        else:
+            bad += 1
+        time.sleep(0.3)  # (polite)
+    if not vals:
+        raise RuntimeError("TMD: no station")
+    put("tmd_rain.txt", "\n".join([f"# {now:%Y-%m-%dT%H:%MZ}"] + [f"{k} {v}" for k, v in vals.items()]) + "\n")
+    print(f"tmd stations: {len(vals)} ok, {bad} missing")
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    errors = {}
+    for f in (quakes, fires, storms, tmd_regions, tmd_rain):
+        t0 = time.time()
+        try:
+            f()
+        except Exception as e:
+            errors[f.__name__] = str(e)[:200]
+        print(f"{f.__name__}: {time.time() - t0:.1f} s {errors.get(f.__name__, 'ok')}")
+    put("meta.json", compact({"t": int(now.timestamp()), "files": report, "errors": errors}))
+    put("index.html", "<!doctype html><meta charset=utf-8><title>cyd-weather-data</title>"
+        "<p>Data files for the CYD Weather boards, gathered hourly. Sources: USGS, NASA FIRMS, GDACS, TMD. "
+        "<a href=meta.json>meta.json</a>")
+    print(json.dumps(report, indent=1))
+
+
+if __name__ == "__main__":
+    main()
