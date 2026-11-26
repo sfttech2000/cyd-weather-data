@@ -15,7 +15,7 @@ export default {
     if (parts.length !== 2 || parts[0] !== 'd' || !FILE.test(parts[1]))
       return new Response('cyd-weather-data: /d/<file>, see meta.json\n', { status: 404 });
     const name = parts[1];
-    const r = await fetch(ORIGIN + name, { cf: { cacheTtl: 300, cacheEverything: true } });
+    const r = await fetch(ORIGIN + name, { cf: { cacheTtlByStatus: { '200-299': 300, '404': 30, '500-599': 0 }, cacheEverything: true } });
     if (r.status === 404) return new Response('none\n', { status: 404 });
     if (!r.ok) return new Response('origin ' + r.status + '\n', { status: 502 });
     const lm = Date.parse(r.headers.get('last-modified') || '');
