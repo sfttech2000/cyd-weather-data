@@ -155,7 +155,7 @@ def tmd_rain():
     except Exception:
         pass
     thai_h = (now.hour + 7) % 24
-    if old and thai_h % 3 != 0 and "--all" not in sys.argv:
+    if old and (thai_h % 3 != 0 or now.minute >= 30) and "--all" not in sys.argv:
         put("tmd_rain.txt", "\n".join([f"# {now:%Y-%m-%dT%H:%MZ} (kept)"] + [f"{k} {v}" for k, v in old.items()]) + "\n")
         return
     here = os.path.dirname(os.path.abspath(__file__))
@@ -182,10 +182,48 @@ def tmd_rain():
     print(f"tmd stations: {len(vals)} ok, {bad} missing")
 
 
+TW = "http://api-v3.thaiwater.net/api/v1/thaiwater30/"
+
+
+def water():
+    """ThaiWater river stations (1.4 MB there): one line each, the board keeps the ones on its map.
+    lat,lon,situation 1-5,% of the bank,m to the bank,level msl,the level before,time,name (the name last: may have commas)"""
+    code, body = get(TW + "public/waterlevel_load", timeout=120)
+    if code != 200:
+        raise RuntimeError(f"ThaiWater stations http {code}")
+    num = lambda v: "" if v in (None, "") else f"{float(v):.2f}".rstrip("0").rstrip(".")
+    rows, newest = [], ""
+    for x in json.loads(body)["waterlevel_data"]["data"]:
+        s = x.get("station") or {}
+        la, lo = s.get("tele_station_lat") or 0, s.get("tele_station_long") or 0
+        if not la or not (LAT0 <= la <= LAT1 and LON0 <= lo <= LON1):
+            continue
+        name = ((s.get("tele_station_name") or {}).get("en") or s.get("tele_station_oldcode") or "Station").strip()
+        t = x.get("waterlevel_datetime") or ""
+        newest = max(newest, t)
+        rows.append(",".join([f"{la:.5f}", f"{lo:.5f}", str(x.get("situation_level") or 0), num(x.get("storage_percent")),
+                              num(x.get("diff_wl_bank")), num(x.get("waterlevel_msl")),
+                              num(x.get("waterlevel_msl_previous")), t, name.replace("\n", " ")]))
+    if len(rows) < 100:
+        raise RuntimeError(f"ThaiWater stations: only {len(rows)}")
+    put("water.csv", "\n".join([f"# {newest}"] + rows) + "\n")
+    code, body = get(TW + "analyst/dam", timeout=120)  # the big dams (1 MB there), the same shape trimmed
+    if code != 200:
+        raise RuntimeError(f"ThaiWater dams http {code}")
+    out = []
+    for x in json.loads(body)["data"]["dam_daily"]:
+        d = x.get("dam") or {}
+        out.append({"dam_date": x.get("dam_date"), "dam_storage_percent": x.get("dam_storage_percent"),
+                    "dam_inflow": x.get("dam_inflow"), "dam_released": x.get("dam_released"),
+                    "dam": {"dam_name": {"en": (d.get("dam_name") or {}).get("en")}, "dam_lat": d.get("dam_lat"),
+                            "dam_long": d.get("dam_long")}})
+    put("dams.json", compact({"dam_daily": out}))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     errors = {}
-    for f in (quakes, fires, storms, tmd_regions, tmd_rain):
+    for f in (water, quakes, fires, storms, tmd_regions, tmd_rain):
         t0 = time.time()
         try:
             f()

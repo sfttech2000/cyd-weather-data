@@ -1,8 +1,8 @@
 name: collect
-# once an hour: gather the data (collect.py) and publish it on GitHub Pages (no commits: the history stays small)
+# every 30 minutes: gather the data (collect.py) and publish it on GitHub Pages (no commits: the history stays small)
 on:
   schedule:
-    - cron: "12 * * * *"
+    - cron: "12,42 * * * *"
   workflow_dispatch:
 permissions:
   contents: write   # (the monthly keep-alive commit below)
