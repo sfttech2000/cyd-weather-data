@@ -139,6 +139,74 @@ def tmd_regions():
         raise RuntimeError("TMD: no region")
 
 
+def warn_bits(t):
+    """The same warning words as the board (tmd.cpp warnOf): 1 rain, 2 flood, 4 waves, 8 storm."""
+    w = 0
+    lo = t.lower()
+    if "ฝนตกหนัก" in t or "heavy rain" in lo: w |= 1
+    if any(k in t for k in ("น้ำท่วม", "น้ำป่า", "ดินถล่ม", "น้ำไหลหลาก")) or "flood" in lo: w |= 2
+    if any(k in t for k in ("งดออกจากฝั่ง", "คลื่นสูง 2", "คลื่นสูง 3", "คลื่นสูง 4", "คลื่นสูงมากกว่า")) or "high waves" in lo: w |= 4
+    if any(k in t for k in ("พายุโซนร้อน", "พายุดีเปรสชัน", "ไต้ฝุ่น", "ไซโคลน")) or "tropical storm" in lo: w |= 8
+    return w
+
+
+def regions_of(t):
+    """TMD regions 1 North, 2 Northeast, 3 Central, 4 East, 5 South (Gulf), 6 South (Andaman), 7 Bangkok + around."""
+    r = set()
+    upper = "ประเทศไทยตอนบน" in t
+    if "ภาคเหนือ" in t or upper: r.add(1)
+    if "ภาคตะวันออกเฉียงเหนือ" in t or upper: r.add(2)
+    if "ภาคกลาง" in t or upper: r |= {3, 7}
+    if re.search("ภาคตะวันออก(?!เฉียงเหนือ)", t) or upper: r.add(4)
+    if "กรุงเทพ" in t: r.add(7)
+    if re.search("ภาคใต้(?!ฝั่งตะวันตก)", t) or "อ่าวไทย" in t: r.add(5)
+    if re.search("ภาคใต้(?!ฝั่งตะวันออก)", t) or "อันดามัน" in t: r.add(6)
+    return r
+
+
+def tmd_warn():
+    """The bulletins now on the TMD home page (heavy rain, storms, ...; not in any RSS): a line each,
+    "number|regions|warning bits|title. summary" (the summary cut to fit the board's 768 bytes)."""
+    import html
+    code, body = get("https://www.tmd.go.th/")
+    if code != 200:
+        raise RuntimeError(f"TMD home http {code}")
+    t = body.decode("utf-8", "replace")
+    i = t.find('id="warning-carousel"')
+    out = [f"# {now:%Y-%m-%dT%H:%MZ}"]
+    if i >= 0:
+        seg = t[i:t.find("carousel-control", i)]
+        for it in seg.split('class="carousel-item')[1:]:
+            title = re.search(r'warning-title[^>]*>(.*?)</h4>', it, re.S)
+            if not title:
+                continue
+            clean = lambda s: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
+            title = clean(title.group(1))
+            text = clean(it[it.find("</h4>"):])
+            text = re.sub(r"^.*?ลงวันที่ \S+ \S+ \d{4}\s*", "", text)  # (the "issue N of <date>" line)
+            text = text.replace("อ่านต่อ", "").strip()
+            num = re.search(r"\((\d+/\d{4})\)", title)
+            regs = regions_of(title) or regions_of(text)
+            full = ""
+            link = re.search(r"location\.href='([^']+)'", it)
+            if link:  # the whole bulletin (waves, boats ashore, ... are often only there)
+                try:
+                    from urllib.parse import quote
+                    c2, b2 = get("https://www.tmd.go.th/" + quote(html.unescape(link.group(1))), tries=2)
+                    if c2 == 200:
+                        full = clean(re.sub(r"<script.*?</script>|<style.*?</style>", " ", b2.decode("utf-8", "replace"), flags=re.S))
+                        k = full.find("ประกาศกรมอุตุนิยมวิทยา")
+                        full = full[k:full.find("ลงชื่อ", k)] if k >= 0 else ""
+                except Exception as e:
+                    print("bulletin page", e)
+            bits = warn_bits(title + " " + text + " " + full)
+            summary = title + ". " + text
+            while len(summary.encode()) > 700:  # (the board keeps 768 bytes)
+                summary = summary[:summary.rfind(" ")] if " " in summary[200:] else summary[:-20]
+            out.append(f"{num.group(1) if num else '-'}|{','.join(map(str, sorted(regs)))}|{bits}|{summary.replace('|', ' ')}")
+    put("tmd_warn.txt", "\n".join(out) + "\n")
+
+
 RAIN = "ฝนสะสม"
 
 
@@ -223,7 +291,7 @@ def water():
 def main():
     os.makedirs(OUT, exist_ok=True)
     errors = {}
-    for f in (water, quakes, fires, storms, tmd_regions, tmd_rain):
+    for f in (water, quakes, fires, storms, tmd_regions, tmd_warn, tmd_rain):
         t0 = time.time()
         try:
             f()
