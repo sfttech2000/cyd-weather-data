@@ -186,6 +186,8 @@ def tmd_warn():
             text = re.sub(r"^.*?ลงวันที่ \S+ \S+ \d{4}\s*", "", text)  # (the "issue N of <date>" line)
             text = text.replace("อ่านต่อ", "").strip()
             num = re.search(r"\((\d+/\d{4})\)", title)
+            if not num:  # (only the numbered bulletins: the home page also shows small quake news)
+                continue
             regs = regions_of(title) or regions_of(text)
             full = ""
             link = re.search(r"location\.href='([^']+)'", it)
@@ -201,9 +203,9 @@ def tmd_warn():
                     print("bulletin page", e)
             bits = warn_bits(title + " " + text + " " + full)
             summary = title + ". " + text
-            while len(summary.encode()) > 700:  # (the board keeps 768 bytes)
+            while len(summary.encode()) > 600:  # (what fits the board's box)
                 summary = summary[:summary.rfind(" ")] if " " in summary[200:] else summary[:-20]
-            out.append(f"{num.group(1) if num else '-'}|{','.join(map(str, sorted(regs)))}|{bits}|{summary.replace('|', ' ')}")
+            out.append(f"{num.group(1)}|{','.join(map(str, sorted(regs)))}|{bits}|{summary.replace('|', ' ')}")
     put("tmd_warn.txt", "\n".join(out) + "\n")
 
 
