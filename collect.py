@@ -94,7 +94,7 @@ def storms():
     d0 = (now - dt.timedelta(days=14)).strftime("%Y-%m-%d")
     d1 = (now + dt.timedelta(days=1)).strftime("%Y-%m-%d")
     code, body = get("https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=TC"
-                     f"&alertlevel=green;orange;red&fromdate={d0}&todate={d1}")
+                     f"&alertlevel=green;orange;red&fromdate={d0}&todate={d1}", timeout=120)
     if code == 204 or (code == 200 and not body.strip()):
         put("storms.json", '{"features":[]}')
         return
@@ -300,7 +300,27 @@ def main():
         except Exception as e:
             errors[f.__name__] = str(e)[:200]
         print(f"{f.__name__}: {time.time() - t0:.1f} s {errors.get(f.__name__, 'ok')}")
-    put("meta.json", compact({"t": int(now.timestamp()), "files": report, "errors": errors}))
+    # a source that failed this time: its last good file again, while under 6 hours old (a missing file sends the
+    # boards to the source over HTTPS, which their small memory takes badly)
+    at = {k: int(now.timestamp()) for k in report}
+    try:
+        code, body = get(LIVE + "meta.json", tries=1)
+        prev = json.loads(body) if code == 200 else {}
+    except Exception:
+        prev = {}
+    for name in prev.get("files", {}):
+        old = prev.get("at", {}).get(name, prev.get("t", 0))
+        if name in report or name in ("meta.json", "index.html") or now.timestamp() - old > 6 * 3600:
+            continue
+        try:
+            code, body = get(LIVE + name, tries=2)
+            if code == 200:
+                put(name, body)
+                at[name] = old
+                print("kept", name, f"{(now.timestamp() - old) / 3600:.1f} h old")
+        except Exception as e:
+            print("keep", name, e)
+    put("meta.json", compact({"t": int(now.timestamp()), "files": report, "at": at, "errors": errors}))
     put("index.html", "<!doctype html><meta charset=utf-8><title>cyd-weather-data</title>"
         "<p>Data files for the CYD Weather boards, gathered hourly. Sources: USGS, NASA FIRMS, GDACS, TMD. "
         "<a href=meta.json>meta.json</a>")
