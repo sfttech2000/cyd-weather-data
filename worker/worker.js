@@ -1,13 +1,13 @@
 // sft-data: hands the hourly data files (GitHub Pages, https) to the CYD Weather boards over plain http - the boards
 // then need no TLS for them (TLS takes a lot of an ESP32's memory).
 //   GET /d/<file>  -> https://sfttech2000.github.io/cyd-weather-data/<file>, cached 5 minutes
-// Older than 6 hours (the hourly job stopped) = 503: the board then asks the original source itself.
+// Older than 24 hours (the job stopped) = 503: the board then asks the original source itself.
 // Deploy: bash deploy.sh (the API token from %USERPROFILE%\.cf_token).
 
 const ORIGIN = 'https://sfttech2000.github.io/cyd-weather-data/';
 const FILE = /^[a-z0-9_]{1,40}\.(json|csv|xml|txt)$/;
 const TYPES = { json: 'application/json', csv: 'text/csv', xml: 'application/xml', txt: 'text/plain' };
-const MAX_AGE_S = 6 * 3600;
+const MAX_AGE_S = 24 * 3600;  // (GitHub runs the schedule late or skips it for hours)
 
 export default {
   async fetch(req) {
