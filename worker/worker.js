@@ -10,6 +10,22 @@ const TYPES = { json: 'application/json', csv: 'text/csv', xml: 'application/xml
 const MAX_AGE_S = 24 * 3600;  // (GitHub runs the schedule late or skips it for hours)
 
 export default {
+  // every 30 minutes (cron in deploy.sh): ask GitHub to run the collector now. GitHub's own schedule ran hours late on
+  // this small repo. GH_TOKEN: a fine-grained token, this repo only, "Actions: read and write" (a Worker secret)
+  async scheduled(event, env, ctx) {
+    if (!env.GH_TOKEN) return;
+    const r = await fetch('https://api.github.com/repos/sfttech2000/cyd-weather-data/actions/workflows/collect.yml/dispatches', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + env.GH_TOKEN,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'sft-data-worker',
+      },
+      body: JSON.stringify({ ref: 'main' }),
+    });
+    if (r.status !== 204) console.log('dispatch', r.status, await r.text());
+  },
+
   async fetch(req) {
     const parts = new URL(req.url).pathname.split('/').filter(Boolean);
     if (parts.length !== 2 || parts[0] !== 'd' || !FILE.test(parts[1]))
