@@ -141,13 +141,14 @@ def tmd_regions():
 
 
 def warn_bits(t):
-    """The same warning words as the board (tmd.cpp warnOf): 1 rain, 2 flood, 4 waves, 8 storm."""
+    """The same warning words as the board (tmd.cpp warnOf): 1 rain, 2 flood, 4 waves, 8 storm, 32 very hot."""
     w = 0
     lo = t.lower()
     if "ฝนตกหนัก" in t or "heavy rain" in lo: w |= 1
     if any(k in t for k in ("น้ำท่วม", "น้ำป่า", "ดินถล่ม", "น้ำไหลหลาก")) or "flood" in lo: w |= 2
     if any(k in t for k in ("งดออกจากฝั่ง", "คลื่นสูง 2", "คลื่นสูง 3", "คลื่นสูง 4", "คลื่นสูงมากกว่า")) or "high waves" in lo: w |= 4
     if any(k in t for k in ("พายุโซนร้อน", "พายุดีเปรสชัน", "ไต้ฝุ่น", "ไซโคลน")) or "tropical storm" in lo: w |= 8
+    if "ร้อนจัด" in t or "very hot" in lo or "extremely hot" in lo: w |= 32  # (TW_HEAT: TMD's word for about 40C+)
     return w
 
 
