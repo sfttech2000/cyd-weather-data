@@ -17,6 +17,7 @@ import csv
 import datetime as dt
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -290,10 +291,49 @@ def water():
     put("dams.json", compact({"dam_daily": out}))
 
 
+def heat():
+    """Daily max temperature (feels like + air), 3 days back + 7 ahead, on a 20x15 grid that matches the board's
+    wide map (zoom 4, top-left 3024,1772 world px, a point every 16 px) - the Heat page, played day by day.
+    heat.bin: "HT", 1, GW, GH, ND, today index, 0, first day as uint32 YYYYMMDD (little end),
+    then ND*GW*GH bytes feels like, ND*GW*GH bytes air: byte = (C + 30) * 2 (255 = no data)."""
+    import struct
+    OX, OY, Z, GW, GH = 3024, 1772, 4, 20, 15
+    N = 256 * (1 << Z)
+    pts = []
+    for j in range(GH):
+        for i in range(GW):
+            px, py = OX + (i + 0.5) * 16, OY + (j + 0.5) * 16
+            lon = px / N * 360 - 180
+            lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * py / N))))
+            pts.append((lat, lon))
+    feels, air, days = [], [], None
+    for k in range(0, len(pts), 100):
+        ch = pts[k:k + 100]
+        code, body = get("http://api.open-meteo.com/v1/forecast?latitude=" + ",".join(f"{a:.2f}" for a, b in ch) +
+                         "&longitude=" + ",".join(f"{b:.2f}" for a, b in ch) +
+                         "&daily=apparent_temperature_max,temperature_2m_max&past_days=3&forecast_days=7"
+                         "&timezone=Asia%2FBangkok", timeout=90)
+        if code != 200:
+            raise RuntimeError(f"Open-Meteo http {code}")
+        d = json.loads(body)
+        d = d if isinstance(d, list) else [d]
+        days = d[0]["daily"]["time"]
+        feels += [x["daily"]["apparent_temperature_max"] for x in d]
+        air += [x["daily"]["temperature_2m_max"] for x in d]
+    nd = len(days)
+    today = days.index((now + dt.timedelta(hours=7)).strftime("%Y-%m-%d")) if (now + dt.timedelta(hours=7)).strftime("%Y-%m-%d") in days else 3
+    enc = lambda t: 255 if t is None else max(0, min(254, round((t + 30) * 2)))
+    out = bytearray(b"HT" + bytes([1, GW, GH, nd, today, 0]) + struct.pack("<I", int(days[0].replace("-", ""))))
+    for grid in (feels, air):
+        for di in range(nd):
+            out += bytes(enc(grid[p][di]) for p in range(GW * GH))
+    put("heat.bin", bytes(out))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     errors = {}
-    for f in (water, quakes, fires, storms, tmd_regions, tmd_warn, tmd_rain):
+    for f in (water, quakes, fires, storms, tmd_regions, tmd_warn, tmd_rain, heat):
         t0 = time.time()
         try:
             f()

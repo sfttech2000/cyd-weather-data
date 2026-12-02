@@ -5,8 +5,8 @@
 // Deploy: bash deploy.sh (the API token from %USERPROFILE%\.cf_token).
 
 const ORIGIN = 'https://sfttech2000.github.io/cyd-weather-data/';
-const FILE = /^[a-z0-9_]{1,40}\.(json|csv|xml|txt)$/;
-const TYPES = { json: 'application/json', csv: 'text/csv', xml: 'application/xml', txt: 'text/plain' };
+const FILE = /^[a-z0-9_]{1,40}\.(json|csv|xml|txt|bin)$/;
+const TYPES = { json: 'application/json', csv: 'text/csv', xml: 'application/xml', txt: 'text/plain', bin: 'application/octet-stream' };
 const MAX_AGE_S = 24 * 3600;  // (GitHub runs the schedule late or skips it for hours)
 
 export default {
@@ -39,7 +39,7 @@ export default {
     const body = await r.arrayBuffer();  // (whole: a Content-Length for the board's progress bar)
     return new Response(body, {
       headers: {
-        'Content-Type': TYPES[name.split('.').pop()] + '; charset=utf-8',
+        'Content-Type': TYPES[name.split('.').pop()] + (name.endsWith('.bin') ? '' : '; charset=utf-8'),
         'Cache-Control': 'public, max-age=300',
         'Last-Modified': r.headers.get('last-modified') || '',
       },

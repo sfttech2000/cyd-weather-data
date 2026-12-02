@@ -14,6 +14,7 @@ countries around it, so each small board downloads a few KB over plain http inst
 | `fires.csv` | NASA FIRMS MODIS, 24 h | credit "NASA FIRMS" |
 | `storms.json`, `track_<id>.json` | GDACS tropical cyclones now (tracks: the lines only) | credit "GDACS" |
 | `water.csv`, `dams.json` | ThaiWater (HII) river stations and big dams | thaiwater.net |
+| `heat.bin` | Open-Meteo daily max temperature (feels like + air), 3 days back + 7 ahead, 20x15 grid | Open-Meteo (CC BY 4.0) |
 | `tmd_r1..7.xml`, `tmd_rain.txt`, `tmd_warn.txt` | Thai Meteorological Department (region forecasts, rain so far today per station, the bulletins on the home page: number, regions, warning bits, summary) | TMD |
 
 `tmd_stations.csv`: TMD station numbers and places (NOAA isd-history).
