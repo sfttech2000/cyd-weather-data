@@ -1,8 +1,8 @@
 name: collect
-# every 30 minutes: gather the data (collect.py) and publish it on GitHub Pages (no commits: the history stays small)
+# every 30 minutes (started by the sft-data Worker timer): gather the data (collect.py) and publish it on GitHub Pages (no commits: the history stays small)
 on:
   schedule:
-    - cron: "12,42 * * * *"
+    - cron: "27 */3 * * *"  # (only a backup: the sft-data Worker starts it every 30 minutes, GitHub ran this late)
   workflow_dispatch:
 permissions:
   contents: write   # (the monthly keep-alive commit below)
