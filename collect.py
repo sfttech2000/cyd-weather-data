@@ -291,11 +291,27 @@ def water():
     put("dams.json", compact({"dam_daily": out}))
 
 
+def heat_index_c(t, rh):
+    """The heat index (US NWS: Rothfusz + its adjustments), the one TMD and the Thai Department of Disease Control
+    warn by: 27-32 watch, 32-41 warning, 41-54 danger, 54+ extreme danger. In and out in C."""
+    f = t * 9 / 5 + 32
+    hi = 0.5 * (f + 61 + (f - 68) * 1.2 + rh * 0.094)
+    if (hi + f) / 2 >= 80:
+        hi = (-42.379 + 2.04901523 * f + 10.14333127 * rh - 0.22475541 * f * rh - 0.00683783 * f * f
+              - 0.05481717 * rh * rh + 0.00122874 * f * f * rh + 0.00085282 * f * rh * rh - 0.00000199 * f * f * rh * rh)
+        if rh < 13 and 80 <= f <= 112:
+            hi -= (13 - rh) / 4 * math.sqrt((17 - abs(f - 95)) / 17)
+        elif rh > 85 and 80 <= f <= 87:
+            hi += (rh - 85) / 10 * (87 - f) / 5
+    return (hi - 32) * 5 / 9
+
+
 def heat():
-    """Daily max temperature (feels like + air), 3 days back + 7 ahead, on a 20x15 grid that matches the board's
+    """Daily maximum heat index + air temperature, 3 days back + 7 ahead, on a 20x15 grid that matches the board's
     wide map (zoom 4, top-left 3024,1772 world px, a point every 16 px) - the Heat page, played day by day.
     heat.bin: "HT", 1, GW, GH, ND, today index, 0, first day as uint32 YYYYMMDD (little end),
-    then ND*GW*GH bytes feels like, ND*GW*GH bytes air: byte = (C + 30) * 2 (255 = no data)."""
+    then ND*GW*GH bytes heat index, ND*GW*GH bytes air: byte = (C + 30) * 2 (255 = no data).
+    The heat index from the hourly temperature + humidity, the day's highest (Asia/Bangkok days)."""
     import struct
     OX, OY, Z, GW, GH = 3024, 1772, 4, 20, 15
     N = 256 * (1 << Z)
@@ -306,25 +322,32 @@ def heat():
             lon = px / N * 360 - 180
             lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * py / N))))
             pts.append((lat, lon))
-    feels, air, days = [], [], None
+    hidx, air, days = [], [], None
     for k in range(0, len(pts), 100):
         ch = pts[k:k + 100]
         code, body = get("http://api.open-meteo.com/v1/forecast?latitude=" + ",".join(f"{a:.2f}" for a, b in ch) +
                          "&longitude=" + ",".join(f"{b:.2f}" for a, b in ch) +
-                         "&daily=apparent_temperature_max,temperature_2m_max&past_days=3&forecast_days=7"
+                         "&daily=temperature_2m_max&hourly=temperature_2m,relative_humidity_2m&past_days=3&forecast_days=7"
                          "&timezone=Asia%2FBangkok", timeout=90)
         if code != 200:
             raise RuntimeError(f"Open-Meteo http {code}")
         d = json.loads(body)
         d = d if isinstance(d, list) else [d]
         days = d[0]["daily"]["time"]
-        feels += [x["daily"]["apparent_temperature_max"] for x in d]
         air += [x["daily"]["temperature_2m_max"] for x in d]
+        for x in d:  # the day's highest heat index (24 hours a day from local midnight)
+            ht, hr = x["hourly"]["temperature_2m"], x["hourly"]["relative_humidity_2m"]
+            per = []
+            for di in range(len(days)):
+                v = [heat_index_c(ht[h], hr[h]) for h in range(di * 24, di * 24 + 24)
+                     if h < len(ht) and ht[h] is not None and hr[h] is not None]
+                per.append(max(v) if v else None)
+            hidx.append(per)
     nd = len(days)
     today = days.index((now + dt.timedelta(hours=7)).strftime("%Y-%m-%d")) if (now + dt.timedelta(hours=7)).strftime("%Y-%m-%d") in days else 3
     enc = lambda t: 255 if t is None else max(0, min(254, round((t + 30) * 2)))
     out = bytearray(b"HT" + bytes([1, GW, GH, nd, today, 0]) + struct.pack("<I", int(days[0].replace("-", ""))))
-    for grid in (feels, air):
+    for grid in (hidx, air):
         for di in range(nd):
             out += bytes(enc(grid[p][di]) for p in range(GW * GH))
     put("heat.bin", bytes(out))
