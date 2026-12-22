@@ -134,6 +134,7 @@ def tmd_regions():
     for r in range(1, 8):
         code, body = get(f"https://www.tmd.go.th/api/xml/region-daily-forecast?regionid={r}")
         if code == 200 and len(body) > 100:
+            REGION_XML[r] = body
             put(f"tmd_r{r}.xml", body)
             got += 1
     if not got:
@@ -234,10 +235,13 @@ def tmd_rain():
     rows = [ln.split(",")[0] for ln in open(os.path.join(here, "tmd_stations.csv"), encoding="utf-8") if ln[:1].isdigit()]
     vals, bad = {}, 0
     for st in rows:
-        try:
-            code, body = get(f"https://www.tmd.go.th/api/xml/weather-report?stationnumber={st}", timeout=30, tries=2)
-        except Exception:
-            code, body = 0, b""
+        if st in STATION_XML:  # (tmd_st read it a moment ago)
+            code, body = 200, STATION_XML[st]
+        else:
+            try:
+                code, body = get(f"https://www.tmd.go.th/api/xml/weather-report?stationnumber={st}", timeout=30, tries=2)
+            except Exception:
+                code, body = 0, b""
         t = body.decode("utf-8", "replace")
         i = t.find(RAIN)
         m = re.search(r"\d+(\.\d+)?", t[i:i + 200]) if i >= 0 else None
@@ -247,11 +251,223 @@ def tmd_rain():
             vals[st] = old[st]
         else:
             bad += 1
-        time.sleep(0.3)  # (polite)
+        if st not in STATION_XML:
+            time.sleep(0.3)  # (polite)
     if not vals:
         raise RuntimeError("TMD: no station")
     put("tmd_rain.txt", "\n".join([f"# {now:%Y-%m-%dT%H:%MZ}"] + [f"{k} {v}" for k, v in vals.items()]) + "\n")
     print(f"tmd stations: {len(vals)} ok, {bad} missing")
+
+
+# ---- TMD station reports for the boards' weather page: one small JSON per station (tmd_st_<wmo>.json), the shape
+# the board read from line47588/get-market data/tmd/st/ (that Action stopped on 2026-10-24: it needed the station
+# list of data.tmd.go.th first; here the list is tmd_st_index.json, kept in the repo).
+STATION_XML = {}  # wmo -> the weather-report body of this run (tmd_rain reads the same pages)
+REGION_XML = {}   # region id -> the region-daily-forecast body of this run
+REGION_NAMES = {1: "ภาคเหนือ", 2: "ภาคตะวันออกเฉียงเหนือ", 3: "ภาคกลาง", 4: "ภาคตะวันออก", 5: "ภาคใต้ฝั่งตะวันออก",
+                6: "ภาคใต้ฝั่งตะวันตก", 7: "กทม.และปริมณฑล"}
+PROVINCE_REGION = {}
+for _reg, _names in {
+    1: "เชียงราย เชียงใหม่ น่าน พะเยา แพร่ แม่ฮ่องสอน ลำปาง ลำพูน อุตรดิตถ์ ตาก สุโขทัย พิษณุโลก พิจิตร กำแพงเพชร เพชรบูรณ์",
+    2: "เลย หนองคาย บึงกาฬ หนองบัวลำภู อุดรธานี สกลนคร นครพนม มุกดาหาร ขอนแก่น กาฬสินธุ์ มหาสารคาม ร้อยเอ็ด ชัยภูมิ ยโสธร "
+       "อำนาจเจริญ นครราชสีมา บุรีรัมย์ สุรินทร์ ศรีสะเกษ อุบลราชธานี",
+    3: "นครสวรรค์ อุทัยธานี ชัยนาท สิงห์บุรี อ่างทอง ลพบุรี สระบุรี พระนครศรีอยุธยา สุพรรณบุรี กาญจนบุรี ราชบุรี สมุทรสงคราม",
+    4: "นครนายก ปราจีนบุรี ฉะเชิงเทรา สระแก้ว ชลบุรี ระยอง จันทบุรี ตราด",
+    5: "เพชรบุรี ประจวบคีรีขันธ์ ชุมพร สุราษฎร์ธานี นครศรีธรรมราช พัทลุง สงขลา ปัตตานี ยะลา นราธิวาส",
+    6: "ระนอง พังงา ภูเก็ต กระบี่ ตรัง สตูล",
+    7: "กรุงเทพมหานคร นนทบุรี ปทุมธานี สมุทรปราการ สมุทรสาคร นครปฐม",
+}.items():
+    for _n in _names.split():
+        PROVINCE_REGION[_n] = _reg
+WIND_DIR = [("เหนือค่อนไปทางตะวันออก", 22.5), ("ตะวันออกเฉียงเหนือ", 45), ("ตะวันออกค่อนไปทางเหนือ", 67.5),
+            ("ตะวันออกค่อนไปทางใต้", 112.5), ("ตะวันออกเฉียงใต้", 135), ("ใต้ค่อนไปทางตะวันออก", 157.5),
+            ("ใต้ค่อนไปทางตะวันตก", 202.5), ("ตะวันตกเฉียงใต้", 225), ("ตะวันตกค่อนไปทางใต้", 247.5),
+            ("ตะวันตกค่อนไปทางเหนือ", 292.5), ("ตะวันตกเฉียงเหนือ", 315), ("เหนือค่อนไปทางตะวันตก", 337.5),
+            ("ตะวันออก", 90), ("ตะวันตก", 270), ("เหนือ", 0), ("ใต้", 180)]  # (single words last)
+EVENT_TH = {"Heavy Rain": "ฝนตกหนัก", "Very Heavy Rain": "ฝนตกหนักมาก", "Storm": "พายุ", "Strong Wind": "ลมแรง",
+            "High Waves": "คลื่นลมแรง"}
+
+
+def _cdata(x):
+    m = re.search(r"<!\[CDATA\[([\s\S]*?)\]\]>", x)
+    return m.group(1) if m else ""
+
+
+def _tag(x, t):
+    m = re.search(rf"<{t}>([\s\S]*?)</{t}>", x)
+    return m.group(1).strip() if m else ""
+
+
+def _num(v):
+    m = re.search(r"-?\d+(\.\d+)?", str(v or ""))
+    if not m:
+        return None
+    f = float(m.group(0))
+    return int(f) if f == int(f) and "." not in m.group(0) else f
+
+
+def _clean(v):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", v).replace("&nbsp;", " ")).strip()
+
+
+def _station_report(body):
+    """A weather-report page -> the board's fields, or None (a station without a live report)."""
+    x = body.decode("utf-8", "replace")
+    item = _tag(x, "item")
+    if not item:
+        return None
+    f = {}
+    for line in re.split(r"<br\s*/?>", _cdata(item), flags=re.I):
+        t = _clean(line)
+        i = t.find(":")
+        if i > 0:
+            f[t[:i].strip()] = t[i + 1:].strip()
+
+    def val(k):
+        for key in f:
+            if k in key:
+                return f[key]
+        return ""
+    if _num(val("อุณหภูมิ")) is None:
+        return None
+    title = _tag(item, "title")  # "รายงานสภาวะอากาศ - เกาะสมุย : ... วันที่ : 06/10/2026 เวลา 07:00 นาฬิกา"
+    name = re.search(r"-\s*([^:]+?)\s*:", title)
+    when = re.search(r"(\d{2}/\d{2}/\d{4})\s*เวลา\s*(\d{2}:\d{2})", title)
+    wind = re.sub(r"\s+", " ", val("ทิศทางลม"))
+    if not wind or "สงบ" in wind:
+        wdir, wspd = None, 0
+    else:
+        d = re.search(r"ทิศ(\S+)", wind)
+        d = d.group(1) if d else ""
+        hit = next((a for n, a in WIND_DIR if d == n), None)
+        if hit is None:
+            hit = next((a for n, a in WIND_DIR if d.startswith(n)), None)
+        sp = re.search(r"ความเร็ว\s*([\d.]+)", wind)
+        wdir, wspd = hit, _num(sp.group(1)) if sp else None
+    hm = lambda v: (re.search(r"\d{2}:\d{2}", v) or [""])[0] if v else ""
+    return {"name": name.group(1) if name else "", "date": when.group(1) if when else "", "time": when.group(2) if when else "",
+            "t": _num(val("อุณหภูมิ")), "rh": _num(val("ความชื้น")), "p": _num(val("ความกด")), "wind": wind, "wdir": wdir,
+            "wspd": wspd, "vis": _num(val("ทัศนวิสัย")), "wx": val("ลักษณะอากาศ"), "rain": _num(val("ฝนสะสม")),
+            "sunrise": hm(val("ขึ้น")), "sunset": hm(val("ตก"))}
+
+
+def _region_th(en):
+    """TMD's English region forecast (a small fixed vocabulary) -> a short Thai line."""
+    s = en.lower()
+    parts = []
+    cover = ("เกือบทั่วไป" if "fairly widespread" in s else "ทั่วไป" if "widespread" in s else "กระจาย" if "scattered" in s
+             else "บางแห่ง" if "isolated" in s else "")
+    if "thundershower" in s:
+        parts.append("ฝนฟ้าคะนอง" + cover)
+    elif re.search(r"\brain\b", s) and "heavy rain" not in s:
+        parts.append("มีฝน" + cover)
+    if "very heavy rain" in s:
+        parts.append("ฝนหนักมากบางแห่ง")
+    elif "heavy rain" in s:
+        parts.append("ฝนหนักบางแห่ง")
+    if "gust" in s:
+        parts.append("ลมกระโชก")
+    if "hail" in s:
+        parts.append("ลูกเห็บ")
+    if "very hot" in s:
+        parts.append("อากาศร้อนจัด")
+    elif re.search(r"\bhot\b", s):
+        parts.append("อากาศร้อน")
+    if "very cold" in s:
+        parts.append("อากาศหนาวจัด")
+    elif re.search(r"\bcold\b", s):
+        parts.append("อากาศหนาว")
+    elif re.search(r"\bcool\b", s):
+        parts.append("อากาศเย็น")
+    if "fog" in s:
+        parts.append("มีหมอก")
+    if not parts:
+        if "partly cloudy" in s:
+            parts.append("มีเมฆบางส่วน")
+        elif "cloudy" in s:
+            parts.append("มีเมฆมาก")
+        elif "clear" in s:
+            parts.append("ท้องฟ้าโปร่ง")
+    return " ".join(parts)
+
+
+def _region(rid):
+    body = REGION_XML.get(rid)
+    if body is None:
+        code, body = get(f"https://www.tmd.go.th/api/xml/region-daily-forecast?regionid={rid}")
+    x = _cdata(_tag(body.decode("utf-8", "replace"), "item"))
+    en = _clean(re.sub(r"^.*?วันพรุ่งนี้", "", x.split("คาดหมายอุณหภูมิ")[0], flags=re.S))
+
+    def rng(word):
+        m = re.search(rf"{word} temperature\s*(\d+)\s*[–-]?\s*(\d+)?", en, re.I)
+        return (int(m.group(1)), int(m.group(2) or m.group(1))) if m else (None, None)
+    return {"id": rid, "name": REGION_NAMES[rid], "th": _region_th(en), "tmin": rng("Minimum")[0], "tmax": rng("Maximum")[1]}
+
+
+def _caps():
+    """The CAP warnings still in force, with the provinces they cover."""
+    code, body = get("https://www.tmd.go.th/api/xml/CAP", tries=2)
+    links = re.findall(r"<item>[\s\S]*?<link>([^<]+)</link>[\s\S]*?</item>", body.decode("utf-8", "replace"))
+    out = []
+    for link in links[:8]:
+        try:
+            c, b = get(link.strip(), tries=2)
+            cap = b.decode("utf-8", "replace")
+            exp = dt.datetime.fromisoformat(_tag(cap, "expires"))
+            if exp < now:
+                continue
+            hhmm = lambda v: (re.search(r"T(\d{2}:\d{2})", v) or [None, ""])[1]
+            out.append({"event": EVENT_TH.get(_tag(cap, "event")) or _tag(cap, "headline") or _tag(cap, "event"),
+                        "severity": _tag(cap, "severity"), "from": hhmm(_tag(cap, "effective")), "to": hhmm(_tag(cap, "expires")),
+                        "areas": _tag(cap, "areaDesc").split()})
+        except Exception as e:
+            print("CAP", link, e)
+    return out
+
+
+def tmd_st():
+    from concurrent.futures import ThreadPoolExecutor
+    here = os.path.dirname(os.path.abspath(__file__))
+    stations = json.load(open(os.path.join(here, "tmd_st_index.json"), encoding="utf-8"))
+    regions = {}
+    for rid in REGION_NAMES:
+        try:
+            regions[rid] = _region(rid)
+        except Exception as e:
+            print("region", rid, e)
+    try:
+        caps = _caps()
+    except Exception as e:
+        print("CAP list", e)
+        caps = []
+
+    def fetch(st):
+        try:
+            code, body = get(f"https://www.tmd.go.th/api/xml/weather-report?stationnumber={st['id']}", timeout=30, tries=2)
+            return body if code == 200 else None
+        except Exception:
+            return None
+    with ThreadPoolExecutor(6) as ex:
+        bodies = list(ex.map(fetch, stations))
+    ok = 0
+    for st, body in zip(stations, bodies):
+        if body:
+            STATION_XML[st["id"]] = body
+        rep = _station_report(body) if body else None
+        if not rep:
+            continue
+        prov = st.get("prov", "")
+        reg = regions.get(PROVINCE_REGION.get(prov))
+        cap = [{k: c[k] for k in ("event", "severity", "from", "to")} for c in caps if prov in c["areas"]]
+        put(f"tmd_st_{st['id']}.json", compact({
+            "id": st["id"], "name": rep["name"] or st.get("name", ""), "prov": prov, "date": rep["date"], "time": rep["time"],
+            "t": rep["t"], "rh": rep["rh"], "p": rep["p"], "wind": rep["wind"], "wdir": rep["wdir"], "wspd": rep["wspd"],
+            "vis": rep["vis"], "wx": rep["wx"], "rain": rep["rain"], "sunrise": rep["sunrise"], "sunset": rep["sunset"],
+            "region": reg, "cap": cap}) + "\n")
+        ok += 1
+    print(f"tmd station files: {ok} of {len(stations)}, regions {len(regions)}, CAP {len(caps)}")
+    if not ok:
+        raise RuntimeError("TMD: no station report")
 
 
 TW = "http://api-v3.thaiwater.net/api/v1/thaiwater30/"
@@ -357,7 +573,7 @@ def heat():
 def main():
     os.makedirs(OUT, exist_ok=True)
     errors = {}
-    for f in (water, quakes, fires, storms, tmd_regions, tmd_warn, tmd_rain, heat):
+    for f in (water, quakes, fires, storms, tmd_regions, tmd_warn, tmd_st, tmd_rain, heat):
         t0 = time.time()
         try:
             f()
